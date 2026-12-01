@@ -183,6 +183,8 @@ Sps parse_sps(const std::vector<uint8_t>& rbsp) {
 
     const uint32_t width_mbs = limited_ue(br, 4095) + 1;
     const uint32_t height_units = limited_ue(br, 4095) + 1;
+    sps.mb_width = static_cast<int>(width_mbs);
+    sps.mb_height = static_cast<int>(height_units);
     sps.frame_mbs_only = br.u(1) != 0;
     if (!sps.frame_mbs_only) {
         throw std::runtime_error("暂不支持场编码");

@@ -161,9 +161,14 @@ dd { margin: 2px 0 0; font-size: 15px; }
 
 .subhead { margin-top: 14px; }
 
+.picture-scroll {
+  margin-top: 12px;
+  max-width: 100%;
+  overflow: auto;
+}
+
 #picture:not([hidden]) {
   display: block;
-  margin-top: 12px;
   background: #14181e;
   border-radius: 6px;
   cursor: crosshair;

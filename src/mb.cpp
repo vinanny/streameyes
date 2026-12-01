@@ -23,7 +23,7 @@ const char* kChromaMode[] = {"直流", "水平", "垂直", "平面"};
 const int kCbpInter[48] = {
     0, 16, 1, 2, 4, 8, 32, 3, 5, 10, 12, 15, 47, 7, 11, 13,
     14, 6, 9, 31, 35, 37, 42, 44, 33, 34, 36, 40, 39, 43, 45, 46,
-    17, 18, 20, 24, 19, 21, 22, 25, 26, 28, 23, 27, 29, 30, 41, 38
+    17, 18, 20, 24, 19, 21, 26, 28, 23, 27, 29, 30, 22, 25, 38, 41
 };
 const int kCbpIntra[48] = {
     47, 31, 15, 0, 23, 27, 29, 30, 7, 11, 13, 14, 39, 43, 45, 46,
@@ -53,10 +53,10 @@ const int kTzCode[15][16] = {
     {7, 6, 5, 4, 3, 5, 4, 3, 2, 3, 2, 3, 2, 1, 0},
     {5, 7, 6, 5, 4, 3, 4, 3, 2, 3, 2, 1, 1, 0},
     {3, 7, 5, 4, 6, 5, 4, 3, 3, 2, 2, 1, 0},
-    {5, 4, 3, 7, 6, 5, 4, 3, 2, 3, 2, 1},
-    {1, 1, 7, 6, 5, 4, 3, 2, 1, 1, 1},
-    {1, 1, 5, 4, 3, 3, 2, 1, 1, 1},
-    {1, 1, 1, 3, 3, 2, 2, 1, 1},
+    {5, 4, 3, 7, 6, 5, 4, 3, 2, 1, 1, 0},
+    {1, 1, 7, 6, 5, 4, 3, 2, 1, 1, 0},
+    {1, 1, 5, 4, 3, 3, 2, 1, 1, 0},
+    {1, 1, 1, 3, 3, 2, 2, 1, 0},
     {1, 0, 1, 3, 2, 1, 1, 1},
     {1, 0, 1, 3, 2, 1, 1},
     {0, 1, 1, 2, 1, 3},
@@ -161,7 +161,7 @@ const Tok* match_tok(BitReader& br, const Tok* table, int count) {
             return &table[i];
         }
     }
-    throw std::runtime_error("码流提前结束");
+    return nullptr;
 }
 
 void read_levels(BitReader& br, int total, int trail) {
@@ -285,7 +285,7 @@ int read_total_zeros(BitReader& br, int total, int max_coeff) {
             {"1", "01", "00", nullptr},
             {"1", "0", nullptr, nullptr}
         };
-        const int n = max_coeff - total;
+        const int n = max_coeff - total + 1;
         const char** row = rows[total - 1];
         for (int i = 0; i < n; ++i) {
             const int len = static_cast<int>(std::strlen(row[i]));
@@ -304,7 +304,7 @@ int read_total_zeros(BitReader& br, int total, int max_coeff) {
         throw std::runtime_error("码流提前结束");
     }
     const int row = total - 1;
-    const int n = max_coeff - total;
+    const int n = max_coeff - total + 1;
     for (int i = 0; i < n; ++i) {
         const int len = kTzLen[row][i];
         if (br.bits_left() < static_cast<size_t>(len)) {
@@ -322,26 +322,29 @@ int read_residual_block(BitReader& br, int nc, int max_coeff) {
     int total = 0;
     int trail = 0;
     if (nc >= 8) {
+        // nC≥8 是 6 比特定长。000011 才是全零；000000 起是 TotalCoeff 从 1 开始。
         const uint32_t code = br.u(6);
-        trail = static_cast<int>(code & 3u);
-        total = static_cast<int>(code >> 2);
-        if (total == 0) {
+        if (code == 3u) {
+            total = 0;
             trail = 0;
+        } else {
+            trail = static_cast<int>(code & 3u);
+            total = static_cast<int>(code >> 2) + 1;
         }
-    } else if (nc < 0) {
-        const Tok* tok = match_tok(br, tok_dc, 14);
-        total = tok->total;
-        trail = tok->trail;
-    } else if (nc < 2) {
-        const Tok* tok = match_tok(br, tok_01, static_cast<int>(sizeof(tok_01) / sizeof(tok_01[0])));
-        total = tok->total;
-        trail = tok->trail;
-    } else if (nc < 4) {
-        const Tok* tok = match_tok(br, tok_23, static_cast<int>(sizeof(tok_23) / sizeof(tok_23[0])));
-        total = tok->total;
-        trail = tok->trail;
     } else {
-        const Tok* tok = match_tok(br, tok_47, static_cast<int>(sizeof(tok_47) / sizeof(tok_47[0])));
+        const Tok* tok = nullptr;
+        if (nc < 0) {
+            tok = match_tok(br, tok_dc, 14);
+        } else if (nc < 2) {
+            tok = match_tok(br, tok_01, static_cast<int>(sizeof(tok_01) / sizeof(tok_01[0])));
+        } else if (nc < 4) {
+            tok = match_tok(br, tok_23, static_cast<int>(sizeof(tok_23) / sizeof(tok_23[0])));
+        } else {
+            tok = match_tok(br, tok_47, static_cast<int>(sizeof(tok_47) / sizeof(tok_47[0])));
+        }
+        if (tok == nullptr) {
+            throw std::runtime_error("码流提前结束");
+        }
         total = tok->total;
         trail = tok->trail;
     }
@@ -1396,8 +1399,8 @@ std::string macroblocks_of(const std::map<int, Sps>& sps_by_id, const std::map<i
     if (header.cabac) {
         return emit_blocks(sps->width, sps->height, true, {});
     }
-    const int mb_w = (sps->width + 15) / 16;
-    const int mb_h = (sps->height + 15) / 16;
+    const int mb_w = sps->mb_width > 0 ? sps->mb_width : (sps->width + 15) / 16;
+    const int mb_h = sps->mb_height > 0 ? sps->mb_height : (sps->height + 15) / 16;
     std::vector<StoredRef> dpb;
     std::vector<Block> target_blocks;
     for (const MbPicture& picture : gop) {

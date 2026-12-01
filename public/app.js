@@ -401,11 +401,21 @@ function fillBlock(block) {
   fillFacts(blockNode, rows);
 }
 
+function pictureGrid() {
+  const data = state.blocks;
+  const blocks = data && data.blocks ? data.blocks : [];
+  let cols = Math.max(1, Math.ceil((data.width || 16) / 16));
+  let rows = Math.max(1, Math.ceil((data.height || 16) / 16));
+  blocks.forEach((block) => {
+    cols = Math.max(cols, block.x + 1);
+    rows = Math.max(rows, block.y + 1);
+  });
+  const cell = Math.max(8, Math.min(96, Math.floor(640 / cols)));
+  return { cols, rows, cell };
+}
+
 function pictureScale() {
-  const width = state.blocks.width;
-  const cols = Math.max(1, Math.ceil(width / 16));
-  const cell = Math.max(36, Math.min(96, Math.floor(480 / cols)));
-  return cell / 16;
+  return pictureGrid().cell / 16;
 }
 
 function drawPicture() {
@@ -414,9 +424,10 @@ function drawPicture() {
     picture.hidden = true;
     return;
   }
-  const scale = pictureScale();
-  const width = Math.ceil(data.width / 16) * 16 * scale;
-  const height = Math.ceil(data.height / 16) * 16 * scale;
+  const grid = pictureGrid();
+  const scale = grid.cell / 16;
+  const width = grid.cols * grid.cell;
+  const height = grid.rows * grid.cell;
   picture.width = width;
   picture.height = height;
   picture.hidden = false;
@@ -425,36 +436,39 @@ function drawPicture() {
   ctx.fillStyle = "#14181e";
   ctx.fillRect(0, 0, width, height);
   const blocks = data.blocks || [];
-  ctx.strokeStyle = "#2a3140";
+  blocks.forEach((block) => {
+    const x = block.x * grid.cell;
+    const y = block.y * grid.cell;
+    ctx.fillStyle = block.pred === "帧内" || block.pred === "PCM" ? "#e15a4a" : (block.pred === "跳过" ? "#3a4454" : "#4c8dff");
+    ctx.fillRect(x, y, grid.cell, grid.cell);
+  });
   ctx.lineWidth = 1;
   blocks.forEach((block) => {
-    const x = block.x * 16 * scale;
-    const y = block.y * 16 * scale;
-    const size = 16 * scale;
-    ctx.strokeRect(x + 0.5, y + 0.5, size - 1, size - 1);
+    const x = block.x * grid.cell;
+    const y = block.y * grid.cell;
+    ctx.strokeStyle = "#1a1f27";
+    ctx.strokeRect(x + 0.5, y + 0.5, grid.cell - 1, grid.cell - 1);
     (block.parts || []).forEach((part) => {
-      if (part.w === 16 && part.h === 16) return;
-      ctx.strokeStyle = "#3d4658";
+      if (part.w >= 16 && part.h >= 16) return;
+      ctx.strokeStyle = "rgba(255,255,255,0.45)";
       ctx.strokeRect(x + part.x * scale + 0.5, y + part.y * scale + 0.5, part.w * scale - 1, part.h * scale - 1);
-      ctx.strokeStyle = "#2a3140";
     });
   });
   ctx.lineWidth = 2;
+  ctx.strokeStyle = "#f4f7fb";
   blocks.forEach((block) => {
-    const x = block.x * 16 * scale;
-    const y = block.y * 16 * scale;
-    const size = 16 * scale;
+    const x = block.x * grid.cell;
+    const y = block.y * grid.cell;
     const left = blockAt(block.x - 1, block.y);
     const above = blockAt(block.x, block.y - 1);
-    ctx.strokeStyle = "#d7deea";
     ctx.beginPath();
     if (!left || left.slice !== block.slice) {
       ctx.moveTo(x + 1, y);
-      ctx.lineTo(x + 1, y + size);
+      ctx.lineTo(x + 1, y + grid.cell);
     }
     if (!above || above.slice !== block.slice) {
       ctx.moveTo(x, y + 1);
-      ctx.lineTo(x + size, y + 1);
+      ctx.lineTo(x + grid.cell, y + 1);
     }
     ctx.stroke();
   });
@@ -477,7 +491,7 @@ function drawPicture() {
   if (chosen) {
     ctx.strokeStyle = "#f5d76e";
     ctx.lineWidth = 2;
-    ctx.strokeRect(chosen.x * 16 * scale + 1.5, chosen.y * 16 * scale + 1.5, 16 * scale - 3, 16 * scale - 3);
+    ctx.strokeRect(chosen.x * grid.cell + 1.5, chosen.y * grid.cell + 1.5, grid.cell - 3, grid.cell - 3);
   }
 }
 

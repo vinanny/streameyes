@@ -27,6 +27,8 @@ struct Sps {
     bool direct_8x8_inference = false;
     int width = 0;
     int height = 0;
+    int mb_width = 0;
+    int mb_height = 0;
     bool has_frame_rate = false;
     double frame_rate = 0;
     bool video_full_range = false;

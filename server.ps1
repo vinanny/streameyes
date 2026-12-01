@@ -69,13 +69,13 @@ function Save-Upload($request) {
   return $path
 }
 
-function Invoke-Index([string]$path) {
+function Invoke-Tool([string]$command, [string]$path, [string]$extraArgs) {
   if (-not (Test-Path -LiteralPath $Exe)) {
     return @{ ok = $false; message = "找不到分析程序" }
   }
   $info = New-Object System.Diagnostics.ProcessStartInfo
   $info.FileName = $Exe
-  $info.Arguments = 'index "' + $path.Replace('"', '') + '"'
+  $info.Arguments = $command + ' "' + $path.Replace('"', '') + '"' + $extraArgs
   $info.UseShellExecute = $false
   $info.CreateNoWindow = $true
   $info.RedirectStandardOutput = $true
@@ -99,9 +99,13 @@ function Invoke-Index([string]$path) {
   return @{ ok = $true; json = $stdout }
 }
 
+function Invoke-Index([string]$path, [string]$extraArgs) {
+  return Invoke-Tool "index" $path $extraArgs
+}
+
 function Handle-Open($request, $response) {
   $path = Save-Upload $request
-  $result = Invoke-Index $path
+  $result = Invoke-Index $path ""
   if (-not $result.ok) {
     $script:openPath = $null
     Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
@@ -148,6 +152,74 @@ function Handle-Bytes($request, $response) {
   Send-Raw $response 200 "application/octet-stream" $bytes
 }
 
+function Handle-Span($request, $response) {
+  if ([string]::IsNullOrEmpty($script:openPath) -or -not (Test-Path -LiteralPath $script:openPath)) {
+    Send-ErrorMessage $response 400 "请先打开文件"
+    return
+  }
+  $fromText = [string]$request.QueryString["from"]
+  $countText = [string]$request.QueryString["count"]
+  $from = 0L
+  $count = 0L
+  $fromOk = [long]::TryParse($fromText, [ref]$from)
+  $countOk = [long]::TryParse($countText, [ref]$count)
+  $fileLength = (Get-Item -LiteralPath $script:openPath).Length
+  if (-not $fromOk -or -not $countOk -or $from -lt 0 -or $count -lt 0 -or ($from + $count) -gt $fileLength) {
+    Send-ErrorMessage $response 400 "码流提前结束"
+    return
+  }
+  $ext = [System.IO.Path]::GetExtension($script:openPath).ToLowerInvariant()
+  if (($ext -eq ".mp4" -or $ext -eq ".m4v") -and -not ($from -eq 0 -and $count -eq $fileLength)) {
+    Send-ErrorMessage $response 400 "MP4 请按帧范围分析"
+    return
+  }
+  $result = Invoke-Index $script:openPath (" " + $from + " " + $count)
+  if (-not $result.ok) {
+    Send-ErrorMessage $response 400 $result.message
+    return
+  }
+  Send-Raw $response 200 "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes($result.json))
+}
+
+function Handle-Frame($request, $response) {
+  if ([string]::IsNullOrEmpty($script:openPath) -or -not (Test-Path -LiteralPath $script:openPath)) {
+    Send-ErrorMessage $response 400 "请先打开文件"
+    return
+  }
+  $indexText = [string]$request.QueryString["index"]
+  $index = 0L
+  if (-not [long]::TryParse($indexText, [ref]$index) -or $index -lt 0) {
+    Send-ErrorMessage $response 400 "没有这一帧"
+    return
+  }
+  $fromText = [string]$request.QueryString["from"]
+  $countText = [string]$request.QueryString["count"]
+  $extra = " " + $index
+  if ($fromText -ne "" -or $countText -ne "") {
+    $from = 0L
+    $count = 0L
+    $fromOk = [long]::TryParse($fromText, [ref]$from)
+    $countOk = [long]::TryParse($countText, [ref]$count)
+    $fileLength = (Get-Item -LiteralPath $script:openPath).Length
+    if (-not $fromOk -or -not $countOk -or $from -lt 0 -or $count -lt 0 -or ($from + $count) -gt $fileLength) {
+      Send-ErrorMessage $response 400 "码流提前结束"
+      return
+    }
+    $ext = [System.IO.Path]::GetExtension($script:openPath).ToLowerInvariant()
+    if (($ext -eq ".mp4" -or $ext -eq ".m4v") -and -not ($from -eq 0 -and $count -eq $fileLength)) {
+      Send-ErrorMessage $response 400 "MP4 请按帧范围分析"
+      return
+    }
+    $extra = " " + $index + " " + $from + " " + $count
+  }
+  $result = Invoke-Tool "macroblocks" $script:openPath $extra
+  if (-not $result.ok) {
+    Send-ErrorMessage $response 400 $result.message
+    return
+  }
+  Send-Raw $response 200 "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes($result.json))
+}
+
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add("http://127.0.0.1:$Port/")
 $listener.Start()
@@ -174,6 +246,10 @@ try {
         Handle-Open $request $response
       } elseif ($method -eq "GET" -and $path -eq "/api/bytes") {
         Handle-Bytes $request $response
+      } elseif ($method -eq "GET" -and $path -eq "/api/index") {
+        Handle-Span $request $response
+      } elseif ($method -eq "GET" -and $path -eq "/api/frame") {
+        Handle-Frame $request $response
       } else {
         Send-ErrorMessage $response 404 "未找到"
       }

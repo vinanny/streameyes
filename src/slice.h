@@ -19,7 +19,16 @@ struct SliceHeader {
     bool cabac = false;
     bool idr = false;
     int nal_ref_idc = 0;
+    int ref_l0 = 1;
+    int ref_l1 = 1;
+    bool direct_spatial = true;
 };
+
+SliceHeader parse_slice_header(BitReader& br,
+                               int nal_type,
+                               int nal_ref_idc,
+                               const Sps& sps,
+                               const Pps& pps);
 
 SliceHeader parse_slice_header(const std::vector<uint8_t>& rbsp,
                                int nal_type,

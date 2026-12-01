@@ -1,12 +1,15 @@
 #include "annexb.h"
 #include "json_out.h"
+#include "mb.h"
 #include "mp4.h"
 #include "poc.h"
 #include "pps.h"
 #include "slice.h"
 #include "sps.h"
+#include "syntax.h"
 
 #include <cctype>
+#include <cstdlib>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -45,7 +48,9 @@ std::vector<uint8_t> read_file(const std::string& path) {
     return std::vector<uint8_t>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
-std::string emit_index(const Sps& summary, const std::vector<Frame>& frames, bool use_track_rate, double track_rate) {
+std::string emit_index(const Sps& summary, const std::vector<Frame>& frames,
+                       const std::vector<SyntaxNode>& nodes, size_t base, bool use_track_rate,
+                       double track_rate) {
     int count_i = 0;
     int count_p = 0;
     int count_b = 0;
@@ -127,7 +132,7 @@ std::string emit_index(const Sps& summary, const std::vector<Frame>& frames, boo
         json.key("bytes");
         json.num(static_cast<int64_t>(frame.bytes));
         json.key("offset");
-        json.num(static_cast<int64_t>(frame.offset));
+        json.num(static_cast<int64_t>(frame.offset + base));
         json.key("poc");
         json.num(frame.poc);
         json.key("qp");
@@ -139,6 +144,7 @@ std::string emit_index(const Sps& summary, const std::vector<Frame>& frames, boo
         json.end_object();
     }
     json.end_array();
+    write_nodes(json, nodes, base);
     json.end_object();
     return json.text();
 }
@@ -151,13 +157,15 @@ const Sps* sps_for(const std::map<int, Sps>& sps_by_id, const Pps& pps) {
     return &it->second;
 }
 
-std::string index_stream(const std::vector<uint8_t>& buf) {
+std::string index_stream(const std::vector<uint8_t>& buf, size_t base) {
     const std::vector<NalUnit> nals = split_annexb(buf);
     std::map<int, Sps> sps_by_id;
     std::map<int, Pps> pps_by_id;
     const Sps* summary_sps = nullptr;
 
     std::vector<Frame> frames;
+    std::vector<SyntaxNode> nodes;
+    std::vector<int> waiting;
     PocState poc_state;
     bool frame_open = false;
     bool prefix_pending = false;
@@ -173,11 +181,31 @@ std::string index_stream(const std::vector<uint8_t>& buf) {
         frames.push_back(current);
         frame_open = false;
     };
+    auto claim = [&](int frame_index) {
+        for (int id : waiting) {
+            nodes[id].frame = frame_index;
+        }
+        waiting.clear();
+    };
+    auto push_node = [&](SyntaxNode node, bool wait) {
+        nodes.push_back(std::move(node));
+        if (wait) {
+            waiting.push_back(static_cast<int>(nodes.size() - 1));
+        }
+    };
 
-    for (const NalUnit& nal : nals) {
+    for (size_t i = 0; i < nals.size(); ++i) {
+        const NalUnit& nal = nals[i];
+        const size_t nal_end = (i + 1 < nals.size()) ? nals[i + 1].offset : buf.size();
         if (nal.type == 7) {
             Sps sps = parse_sps(nal.rbsp);
+            SyntaxNode node;
+            node.name = "SPS";
+            node.offset = nal.offset;
+            node.bytes = nal_end - nal.offset;
+            node.fields = sps_fields(sps);
             sps_by_id[sps.sps_id] = std::move(sps);
+            push_node(std::move(node), true);
             if (!prefix_pending) {
                 prefix_at = nal.offset;
                 prefix_pending = true;
@@ -214,6 +242,12 @@ std::string index_stream(const std::vector<uint8_t>& buf) {
                 throw std::runtime_error("找不到对应的 SPS");
             }
             pps_by_id[parsed.pps_id] = parsed;
+            SyntaxNode node;
+            node.name = "PPS";
+            node.offset = nal.offset;
+            node.bytes = nal_end - nal.offset;
+            node.fields = pps_fields(parsed);
+            push_node(std::move(node), true);
             if (!prefix_pending) {
                 prefix_at = nal.offset;
                 prefix_pending = true;
@@ -221,6 +255,11 @@ std::string index_stream(const std::vector<uint8_t>& buf) {
             continue;
         }
         if (!is_vcl(nal.type)) {
+            SyntaxNode node;
+            node.name = nal_title(nal.type);
+            node.offset = nal.offset;
+            node.bytes = nal_end - nal.offset;
+            push_node(std::move(node), true);
             if (!prefix_pending) {
                 prefix_at = nal.offset;
                 prefix_pending = true;
@@ -260,7 +299,8 @@ std::string index_stream(const std::vector<uint8_t>& buf) {
             summary_sps = sps;
         }
 
-        if (header.first_mb == 0 || !frame_open) {
+        const bool new_picture = header.first_mb == 0 || !frame_open;
+        if (new_picture) {
             const size_t start = prefix_pending ? prefix_at : nal.offset;
             finish(start);
             current = Frame();
@@ -277,6 +317,18 @@ std::string index_stream(const std::vector<uint8_t>& buf) {
             current.slice_count += 1;
             prefix_pending = false;
         }
+        const int frame_index = static_cast<int>(frames.size());
+        claim(frame_index);
+        SyntaxNode node;
+        node.name = slice_title(header);
+        node.offset = nal.offset;
+        node.bytes = nal_end - nal.offset;
+        node.frame = frame_index;
+        node.fields = slice_fields(header, current.poc);
+        nodes.push_back(std::move(node));
+    }
+    if (frame_open) {
+        claim(static_cast<int>(frames.size()));
     }
     finish(buf.size());
 
@@ -287,10 +339,10 @@ std::string index_stream(const std::vector<uint8_t>& buf) {
             throw std::runtime_error("找不到对应的 SPS");
         }
     }
-    return emit_index(*summary_sps, frames, false, 0);
+    return emit_index(*summary_sps, frames, nodes, base, false, 0);
 }
 
-void add_pps(std::map<int, Pps>& pps_by_id, const std::map<int, Sps>& sps_by_id, const std::vector<uint8_t>& nal) {
+Pps add_pps(std::map<int, Pps>& pps_by_id, const std::map<int, Sps>& sps_by_id, const std::vector<uint8_t>& nal) {
     if (sps_by_id.empty() || nal.empty()) {
         throw std::runtime_error("找不到对应的 SPS");
     }
@@ -320,6 +372,7 @@ void add_pps(std::map<int, Pps>& pps_by_id, const std::map<int, Sps>& sps_by_id,
         throw std::runtime_error("找不到对应的 SPS");
     }
     pps_by_id[parsed.pps_id] = parsed;
+    return parsed;
 }
 
 SliceHeader open_slice(const std::map<int, Sps>& sps_by_id, const std::map<int, Pps>& pps_by_id,
@@ -356,15 +409,41 @@ std::string index_mp4(const std::vector<uint8_t>& buf) {
     }
     std::map<int, Sps> sps_by_id;
     std::map<int, Pps> pps_by_id;
-    for (const auto& nal : track.sps_nals) {
-        if (nal.empty()) {
+    std::vector<SyntaxNode> nodes;
+    std::vector<int> waiting;
+    auto claim = [&](int frame_index) {
+        for (int id : waiting) {
+            nodes[id].frame = frame_index;
+        }
+        waiting.clear();
+    };
+    auto push_node = [&](SyntaxNode node, bool wait) {
+        nodes.push_back(std::move(node));
+        if (wait) {
+            waiting.push_back(static_cast<int>(nodes.size() - 1));
+        }
+    };
+    for (const ParameterSet& set : track.sps) {
+        if (set.nal.empty()) {
             throw std::runtime_error("无法解析 MP4");
         }
-        Sps sps = parse_sps(nal_to_rbsp(nal.data(), nal.size()));
+        Sps sps = parse_sps(nal_to_rbsp(set.nal.data(), set.nal.size()));
+        SyntaxNode node;
+        node.name = "SPS";
+        node.offset = static_cast<size_t>(set.offset);
+        node.bytes = set.bytes;
+        node.fields = sps_fields(sps);
         sps_by_id[sps.sps_id] = std::move(sps);
+        push_node(std::move(node), false);
     }
-    for (const auto& nal : track.pps_nals) {
-        add_pps(pps_by_id, sps_by_id, nal);
+    for (const ParameterSet& set : track.pps) {
+        const Pps pps = add_pps(pps_by_id, sps_by_id, set.nal);
+        SyntaxNode node;
+        node.name = "PPS";
+        node.offset = static_cast<size_t>(set.offset);
+        node.bytes = set.bytes;
+        node.fields = pps_fields(pps);
+        push_node(std::move(node), false);
     }
     if (sps_by_id.empty()) {
         throw std::runtime_error("找不到对应的 SPS");
@@ -386,6 +465,7 @@ std::string index_mp4(const std::vector<uint8_t>& buf) {
         int slice_count = 0;
         SliceHeader header;
         const Sps* picture_sps = nullptr;
+        int picture_poc = 0;
 
         auto close_picture = [&](size_t end) {
             if (!open) {
@@ -399,7 +479,7 @@ std::string index_mp4(const std::vector<uint8_t>& buf) {
             frame.idr = header.idr;
             frame.qp = header.qp;
             frame.cabac = header.cabac;
-            frame.poc = picture_order_count(poc_state, *picture_sps, header);
+            frame.poc = picture_poc;
             frame.slice_count = slice_count;
             frames.push_back(frame);
             if (summary_sps == nullptr) {
@@ -419,11 +499,24 @@ std::string index_mp4(const std::vector<uint8_t>& buf) {
             }
             const uint8_t* nal = data + cursor;
             const int nal_type = nal[0] & 0x1F;
+            const size_t nal_bytes = static_cast<size_t>(length_size) + nal_size;
             if (nal_type == 7) {
                 Sps sps = parse_sps(nal_to_rbsp(nal, nal_size));
+                SyntaxNode node;
+                node.name = "SPS";
+                node.offset = length_at;
+                node.bytes = nal_bytes;
+                node.fields = sps_fields(sps);
                 sps_by_id[sps.sps_id] = std::move(sps);
+                push_node(std::move(node), true);
             } else if (nal_type == 8) {
-                add_pps(pps_by_id, sps_by_id, std::vector<uint8_t>(nal, nal + nal_size));
+                const Pps pps = add_pps(pps_by_id, sps_by_id, std::vector<uint8_t>(nal, nal + nal_size));
+                SyntaxNode node;
+                node.name = "PPS";
+                node.offset = length_at;
+                node.bytes = nal_bytes;
+                node.fields = pps_fields(pps);
+                push_node(std::move(node), true);
             } else if (is_vcl(nal_type)) {
                 const Sps* sps = nullptr;
                 const SliceHeader parsed = open_slice(sps_by_id, pps_by_id, nal, nal_size, sps);
@@ -436,13 +529,32 @@ std::string index_mp4(const std::vector<uint8_t>& buf) {
                     picture_at = another ? length_at : static_cast<size_t>(sample.offset);
                     header = parsed;
                     picture_sps = sps;
+                    picture_poc = picture_order_count(poc_state, *picture_sps, header);
                     slice_count = 1;
                     open = true;
                 } else {
                     ++slice_count;
                 }
+                const int frame_index = static_cast<int>(frames.size());
+                claim(frame_index);
+                SyntaxNode node;
+                node.name = slice_title(parsed);
+                node.offset = length_at;
+                node.bytes = nal_bytes;
+                node.frame = frame_index;
+                node.fields = slice_fields(parsed, picture_poc);
+                nodes.push_back(std::move(node));
+            } else {
+                SyntaxNode node;
+                node.name = nal_title(nal_type);
+                node.offset = length_at;
+                node.bytes = nal_bytes;
+                push_node(std::move(node), true);
             }
             cursor += nal_size;
+        }
+        if (open) {
+            claim(static_cast<int>(frames.size()));
         }
         close_picture(static_cast<size_t>(sample.offset) + sample.size);
     }
@@ -454,7 +566,209 @@ std::string index_mp4(const std::vector<uint8_t>& buf) {
         use_track_rate = true;
         track_rate = static_cast<double>(track.timescale) / static_cast<double>(track.samples.front().duration);
     }
-    return emit_index(*summary_sps, frames, use_track_rate, track_rate);
+    return emit_index(*summary_sps, frames, nodes, 0, use_track_rate, track_rate);
+}
+
+void take_picture(std::vector<MbPicture>& gop, MbPicture& current, bool& open, bool& found, int target) {
+    if (!open) {
+        return;
+    }
+    const int index = current.index;
+    if (current.idr) {
+        gop.clear();
+    }
+    gop.push_back(std::move(current));
+    open = false;
+    if (index == target) {
+        found = true;
+    }
+}
+
+void remember_pps(std::map<int, Pps>& pps_by_id, const std::map<int, Sps>& sps_by_id, const std::vector<uint8_t>& rbsp) {
+    if (sps_by_id.empty()) {
+        throw std::runtime_error("找不到对应的 SPS");
+    }
+    Pps parsed;
+    bool matched = false;
+    std::string failure;
+    for (const auto& item : sps_by_id) {
+        try {
+            parsed = parse_pps(rbsp, item.second);
+        } catch (const std::runtime_error& ex) {
+            failure = ex.what();
+            if (failure == "暂不支持片组") {
+                throw;
+            }
+            continue;
+        }
+        if (parsed.sps_id == item.first) {
+            matched = true;
+            break;
+        }
+    }
+    if (!matched) {
+        if (!failure.empty()) {
+            throw std::runtime_error(failure);
+        }
+        throw std::runtime_error("找不到对应的 SPS");
+    }
+    pps_by_id[parsed.pps_id] = parsed;
+}
+
+std::vector<MbPicture> gather_annex(const std::vector<uint8_t>& buf, int target, std::map<int, Sps>& sps_by_id,
+                                    std::map<int, Pps>& pps_by_id) {
+    const std::vector<NalUnit> nals = split_annexb(buf);
+    std::vector<MbPicture> gop;
+    PocState poc_state;
+    MbPicture current;
+    bool open = false;
+    bool found = false;
+    int next_index = 0;
+    for (const NalUnit& nal : nals) {
+        if (found) {
+            break;
+        }
+        if (nal.type == 7) {
+            Sps sps = parse_sps(nal.rbsp);
+            sps_by_id[sps.sps_id] = std::move(sps);
+            continue;
+        }
+        if (nal.type == 8) {
+            remember_pps(pps_by_id, sps_by_id, nal.rbsp);
+            continue;
+        }
+        if (!is_vcl(nal.type)) {
+            continue;
+        }
+        const Sps* sps = nullptr;
+        const SliceHeader header = [&]() {
+            if (pps_by_id.empty()) {
+                throw std::runtime_error("找不到对应的 PPS");
+            }
+            for (const auto& item : pps_by_id) {
+                const Sps* candidate = sps_for(sps_by_id, item.second);
+                if (candidate == nullptr) {
+                    continue;
+                }
+                try {
+                    SliceHeader parsed = parse_slice_header(nal.rbsp, nal.type, nal.nal_ref_idc, *candidate, item.second);
+                    sps = candidate;
+                    return parsed;
+                } catch (const std::runtime_error& ex) {
+                    if (std::string(ex.what()) == "找不到对应的 PPS") {
+                        continue;
+                    }
+                    throw;
+                }
+            }
+            throw std::runtime_error("找不到对应的 PPS");
+        }();
+        const bool fresh = header.first_mb == 0 || !open;
+        if (fresh) {
+            take_picture(gop, current, open, found, target);
+            if (found) {
+                break;
+            }
+            current = MbPicture();
+            current.index = next_index++;
+            current.poc = picture_order_count(poc_state, *sps, header);
+            current.frame_num = header.frame_num;
+            current.idr = header.idr;
+            current.reference = nal.nal_ref_idc != 0;
+            open = true;
+        }
+        MbSlice slice;
+        slice.rbsp = nal.rbsp;
+        slice.nal_type = nal.type;
+        slice.nal_ref_idc = nal.nal_ref_idc;
+        current.slices.push_back(std::move(slice));
+    }
+    if (!found) {
+        take_picture(gop, current, open, found, target);
+    }
+    if (!found) {
+        throw std::runtime_error("没有这一帧");
+    }
+    return gop;
+}
+
+std::vector<MbPicture> gather_mp4(const std::vector<uint8_t>& buf, int target, std::map<int, Sps>& sps_by_id,
+                                  std::map<int, Pps>& pps_by_id) {
+    AvcTrack track;
+    if (!read_avc_track(buf, track)) {
+        throw std::runtime_error("无法解析 MP4");
+    }
+    for (const ParameterSet& set : track.sps) {
+        Sps sps = parse_sps(nal_to_rbsp(set.nal.data(), set.nal.size()));
+        sps_by_id[sps.sps_id] = std::move(sps);
+    }
+    for (const ParameterSet& set : track.pps) {
+        add_pps(pps_by_id, sps_by_id, set.nal);
+    }
+    std::vector<MbPicture> gop;
+    PocState poc_state;
+    MbPicture current;
+    bool open = false;
+    bool found = false;
+    int next_index = 0;
+    const int length_size = track.nal_length_size;
+    for (const AvcTrack::Sample& sample : track.samples) {
+        if (found) {
+            break;
+        }
+        if (sample.offset > buf.size() || sample.size > buf.size() - sample.offset) {
+            throw std::runtime_error("码流提前结束");
+        }
+        const uint8_t* data = buf.data() + static_cast<size_t>(sample.offset);
+        size_t cursor = 0;
+        while (cursor + static_cast<size_t>(length_size) <= sample.size) {
+            uint32_t nal_size = 0;
+            for (int i = 0; i < length_size; ++i) {
+                nal_size = (nal_size << 8) | data[cursor++];
+            }
+            if (nal_size == 0 || cursor + nal_size > sample.size) {
+                throw std::runtime_error("码流提前结束");
+            }
+            const uint8_t* nal = data + cursor;
+            const int nal_type = nal[0] & 0x1F;
+            if (nal_type == 7) {
+                Sps sps = parse_sps(nal_to_rbsp(nal, nal_size));
+                sps_by_id[sps.sps_id] = std::move(sps);
+            } else if (nal_type == 8) {
+                add_pps(pps_by_id, sps_by_id, std::vector<uint8_t>(nal, nal + nal_size));
+            } else if (is_vcl(nal_type)) {
+                const Sps* sps = nullptr;
+                const SliceHeader header = open_slice(sps_by_id, pps_by_id, nal, nal_size, sps);
+                const bool fresh = header.first_mb == 0 || !open;
+                if (fresh) {
+                    take_picture(gop, current, open, found, target);
+                    if (found) {
+                        break;
+                    }
+                    current = MbPicture();
+                    current.index = next_index++;
+                    current.poc = picture_order_count(poc_state, *sps, header);
+                    current.frame_num = header.frame_num;
+                    current.idr = header.idr;
+                    current.reference = ((nal[0] >> 5) & 0x3) != 0;
+                    open = true;
+                }
+                MbSlice slice;
+                slice.rbsp = nal_to_rbsp(nal, nal_size);
+                slice.nal_type = nal_type;
+                slice.nal_ref_idc = (nal[0] >> 5) & 0x3;
+                current.slices.push_back(std::move(slice));
+            }
+            cursor += nal_size;
+        }
+    }
+    if (!found) {
+        take_picture(gop, current, open, found, target);
+    }
+    if (!found) {
+        throw std::runtime_error("没有这一帧");
+    }
+    return gop;
 }
 
 bool named_mp4(const std::string& path) {
@@ -522,24 +836,75 @@ void write_line(FILE* fp, const std::string& utf8) {
 
 }  // namespace
 
+bool parse_size(const char* text, size_t& out) {
+    if (text == nullptr || text[0] == '\0') {
+        return false;
+    }
+    char* end = nullptr;
+    const unsigned long long value = std::strtoull(text, &end, 10);
+    if (end == text || *end != '\0') {
+        return false;
+    }
+    out = static_cast<size_t>(value);
+    return true;
+}
+
 int main(int argc, char** argv) {
-    if (argc != 3 || std::string(argv[1]) != "index") {
-        write_line(stderr, "用法: streameye.exe index <文件>");
+    const std::string cmd = argc >= 2 ? argv[1] : "";
+    const bool index = cmd == "index";
+    const bool blocks = cmd == "macroblocks";
+    const bool ranged = index ? argc == 5 : argc == 6;
+    const bool plain = index ? argc == 3 : argc == 4;
+    if ((!index && !blocks) || (!plain && !ranged)) {
+        write_line(stderr, "用法: streameye.exe index <文件> [起点 长度]");
         return 1;
     }
     try {
-        const std::vector<uint8_t> buf = read_file(argv[2]);
+        std::vector<uint8_t> buf = read_file(argv[2]);
         const std::string path = argv[2];
-        if (named_mp4(path)) {
-            write_line(stdout, index_mp4(buf));
-        } else {
-            AvcTrack track;
-            if (read_avc_track(buf, track)) {
+        size_t from = 0;
+        if (ranged) {
+            size_t count = 0;
+            const char* from_text = blocks ? argv[4] : argv[3];
+            const char* count_text = blocks ? argv[5] : argv[4];
+            if (!parse_size(from_text, from) || !parse_size(count_text, count) || from > buf.size() ||
+                count > buf.size() - from) {
+                throw std::runtime_error("码流提前结束");
+            }
+            if (named_mp4(path) && (from != 0 || count != buf.size())) {
+                throw std::runtime_error("MP4 请按帧范围分析");
+            }
+            buf = std::vector<uint8_t>(buf.begin() + static_cast<std::ptrdiff_t>(from),
+                                       buf.begin() + static_cast<std::ptrdiff_t>(from + count));
+        }
+        if (index) {
+            if (named_mp4(path)) {
                 write_line(stdout, index_mp4(buf));
             } else {
-                write_line(stdout, index_stream(buf));
+                AvcTrack track;
+                if (read_avc_track(buf, track)) {
+                    write_line(stdout, index_mp4(buf));
+                } else {
+                    write_line(stdout, index_stream(buf, from));
+                }
             }
+            return 0;
         }
+        int frame = 0;
+        size_t frame_value = 0;
+        if (!parse_size(argv[3], frame_value) || frame_value > 1000000000) {
+            throw std::runtime_error("没有这一帧");
+        }
+        frame = static_cast<int>(frame_value);
+        std::map<int, Sps> sps_by_id;
+        std::map<int, Pps> pps_by_id;
+        const bool mp4 = named_mp4(path) || [&]() {
+            AvcTrack track;
+            return read_avc_track(buf, track);
+        }();
+        const std::vector<MbPicture> gop =
+            mp4 ? gather_mp4(buf, frame, sps_by_id, pps_by_id) : gather_annex(buf, frame, sps_by_id, pps_by_id);
+        write_line(stdout, macroblocks_of(sps_by_id, pps_by_id, gop, frame));
         return 0;
     } catch (const std::exception& ex) {
         write_line(stderr, ex.what());

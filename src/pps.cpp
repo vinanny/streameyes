@@ -24,7 +24,7 @@ Pps parse_pps(const std::vector<uint8_t>& rbsp, const Sps& sps) {
     br.se();  // pic_init_qs_minus26
     br.se();  // chroma_qp_index_offset
     pps.deblocking_filter_control_present = br.u(1) != 0;
-    br.u(1);  // constrained_intra_pred_flag
+    pps.constrained_intra = br.u(1) != 0;
     pps.redundant_pic_cnt_present = br.u(1) != 0;
 
     if (high_profile(sps.profile_idc)) {

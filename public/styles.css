@@ -99,6 +99,46 @@ dd { margin: 2px 0 0; font-size: 15px; }
 .swatch.p { background: var(--p); }
 .swatch.b { background: var(--b); }
 
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.toolbar label { color: var(--muted); }
+
+.toolbar select,
+.toolbar input,
+.toolbar button {
+  margin-left: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #14181e;
+  color: var(--text);
+  font: inherit;
+}
+
+.toolbar button { cursor: pointer; }
+.toolbar input { width: 88px; }
+
+.tree {
+  margin-top: 12px;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.tree details { margin: 4px 0; }
+.tree summary { cursor: pointer; }
+.tree summary.selected { color: var(--mark); }
+.tree ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+}
+
 .chart-scroll {
   margin-top: 12px;
   overflow-x: auto;
@@ -119,7 +159,15 @@ dd { margin: 2px 0 0; font-size: 15px; }
 
 .columns .panel { margin-top: 0; }
 
-.placeholder { min-height: 140px; }
+.subhead { margin-top: 14px; }
+
+#picture:not([hidden]) {
+  display: block;
+  margin-top: 12px;
+  background: #14181e;
+  border-radius: 6px;
+  cursor: crosshair;
+}
 
 #hex {
   margin: 8px 0 0;

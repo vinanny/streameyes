@@ -15,6 +15,7 @@ struct Cursor {
     const uint8_t* data = nullptr;
     size_t size = 0;
     size_t pos = 0;
+    size_t origin = 0;
 
     size_t remaining() const { return size - pos; }
 
@@ -71,6 +72,7 @@ struct Cursor {
         Cursor child;
         child.data = data + pos;
         child.size = n;
+        child.origin = origin + pos;
         pos += n;
         return child;
     }
@@ -112,8 +114,8 @@ Box read_box(Cursor& in) {
 struct TrackBuild {
     bool is_avc = false;
     int nal_length_size = 0;
-    std::vector<std::vector<uint8_t>> sps_nals;
-    std::vector<std::vector<uint8_t>> pps_nals;
+    std::vector<ParameterSet> sps;
+    std::vector<ParameterSet> pps;
     std::vector<std::pair<uint32_t, uint32_t>> stts;
     std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> stsc;
     std::vector<uint32_t> sizes;
@@ -131,20 +133,32 @@ void parse_avcc(Cursor in, TrackBuild& track) {
     in.u8();
     track.nal_length_size = static_cast<int>(in.u8() & 0x03) + 1;
     const int sps_count = in.u8() & 0x1F;
-    track.sps_nals.clear();
+    track.sps.clear();
     for (int i = 0; i < sps_count; ++i) {
-        track.sps_nals.push_back(in.bytes(in.u16()));
+        const size_t at = in.origin + in.pos;
+        const uint16_t length = in.u16();
+        ParameterSet set;
+        set.nal = in.bytes(length);
+        set.offset = at;
+        set.bytes = static_cast<uint32_t>(2 + length);
+        track.sps.push_back(std::move(set));
     }
     if (in.remaining() < 1) {
         throw std::runtime_error("无法解析 MP4");
     }
     const int pps_count = in.u8();
-    track.pps_nals.clear();
+    track.pps.clear();
     for (int i = 0; i < pps_count; ++i) {
-        track.pps_nals.push_back(in.bytes(in.u16()));
+        const size_t at = in.origin + in.pos;
+        const uint16_t length = in.u16();
+        ParameterSet set;
+        set.nal = in.bytes(length);
+        set.offset = at;
+        set.bytes = static_cast<uint32_t>(2 + length);
+        track.pps.push_back(std::move(set));
     }
-    if (track.nal_length_size < 1 || track.nal_length_size > 4 || track.sps_nals.empty() ||
-        track.pps_nals.empty()) {
+    if (track.nal_length_size < 1 || track.nal_length_size > 4 || track.sps.empty() ||
+        track.pps.empty()) {
         throw std::runtime_error("无法解析 MP4");
     }
     track.is_avc = true;
@@ -300,8 +314,8 @@ void walk_trak(Cursor in, TrackBuild& track) {
 
 void fill_samples(const TrackBuild& build, AvcTrack& track) {
     track.nal_length_size = build.nal_length_size;
-    track.sps_nals = build.sps_nals;
-    track.pps_nals = build.pps_nals;
+    track.sps = build.sps;
+    track.pps = build.pps;
     track.timescale = build.timescale;
     track.found = true;
     if (build.chunks.empty() || build.sizes.empty() || build.stsc.empty()) {

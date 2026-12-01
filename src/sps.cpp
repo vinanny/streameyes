@@ -187,7 +187,7 @@ Sps parse_sps(const std::vector<uint8_t>& rbsp) {
     if (!sps.frame_mbs_only) {
         throw std::runtime_error("暂不支持场编码");
     }
-    br.u(1);  // direct_8x8_inference_flag
+    sps.direct_8x8_inference = br.u(1) != 0;
 
     int crop_l = 0;
     int crop_r = 0;

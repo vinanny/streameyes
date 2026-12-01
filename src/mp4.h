@@ -4,10 +4,16 @@
 #include <vector>
 
 // 一条 H.264 视频轨。SPS/PPS 来自 avcC，样本在原文件中的位置单独记下。
+struct ParameterSet {
+    std::vector<uint8_t> nal;
+    uint64_t offset = 0;
+    uint32_t bytes = 0;
+};
+
 struct AvcTrack {
     int nal_length_size = 0;
-    std::vector<std::vector<uint8_t>> sps_nals;
-    std::vector<std::vector<uint8_t>> pps_nals;
+    std::vector<ParameterSet> sps;
+    std::vector<ParameterSet> pps;
     struct Sample {
         uint64_t offset = 0;
         uint32_t size = 0;

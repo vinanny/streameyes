@@ -112,6 +112,14 @@ SliceHeader parse_slice_header(const std::vector<uint8_t>& rbsp,
                                const Sps& sps,
                                const Pps& pps) {
     BitReader br(rbsp);
+    return parse_slice_header(br, nal_type, nal_ref_idc, sps, pps);
+}
+
+SliceHeader parse_slice_header(BitReader& br,
+                               int nal_type,
+                               int nal_ref_idc,
+                               const Sps& sps,
+                               const Pps& pps) {
     SliceHeader slice;
     slice.idr = nal_type == 5;
     slice.nal_ref_idc = nal_ref_idc;
@@ -153,7 +161,7 @@ SliceHeader parse_slice_header(const std::vector<uint8_t>& rbsp,
 
     const int kind = slice.slice_type % 5;
     if (kind == 1) {
-        br.u(1);  // direct_spatial_mv_pred_flag
+        slice.direct_spatial = br.u(1) != 0;
     }
 
     int ref_l0 = pps.num_ref_idx_l0_default;
@@ -171,6 +179,8 @@ SliceHeader parse_slice_header(const std::vector<uint8_t>& rbsp,
 
     const bool weighted = (pps.weighted_pred && (kind == 0 || kind == 3)) ||
                           (pps.weighted_bipred_idc == 1 && kind == 1);
+    slice.ref_l0 = ref_l0;
+    slice.ref_l1 = ref_l1;
     if (weighted) {
         skip_pred_weight_table(br, sps, slice.slice_type, ref_l0, ref_l1);
     }
@@ -187,5 +197,12 @@ SliceHeader parse_slice_header(const std::vector<uint8_t>& rbsp,
         throw std::runtime_error("码流提前结束");
     }
     slice.qp = qp;
+    if (pps.deblocking_filter_control_present) {
+        const uint32_t idc = br.ue();
+        if (idc != 1) {
+            br.se();
+            br.se();
+        }
+    }
     return slice;
 }

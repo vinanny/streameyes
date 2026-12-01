@@ -24,6 +24,7 @@ struct Sps {
     std::vector<int> offset_for_ref_frame;
     int max_num_ref_frames = 0;
     bool frame_mbs_only = true;
+    bool direct_8x8_inference = false;
     int width = 0;
     int height = 0;
     bool has_frame_rate = false;

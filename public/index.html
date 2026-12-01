@@ -32,6 +32,51 @@
       <canvas id="chart"></canvas>
     </div>
     <p id="chart-empty" class="empty" hidden>没有帧</p>
+    <div class="toolbar">
+      <label>顺序
+        <select id="order">
+          <option value="stream">码流顺序</option>
+          <option value="display">显示顺序</option>
+        </select>
+      </label>
+      <label>过滤
+        <select id="filter">
+          <option value="all">全部</option>
+          <option value="I">仅 I</option>
+          <option value="P">仅 P</option>
+          <option value="B">仅 B</option>
+          <option value="IP">I+P</option>
+          <option value="idr">仅关键帧</option>
+        </select>
+      </label>
+      <button id="first" type="button">第一帧</button>
+      <button id="prev" type="button">上一帧</button>
+      <button id="next" type="button">下一帧</button>
+      <button id="last" type="button">最后一帧</button>
+      <button id="prev-i" type="button">上一个 I</button>
+      <button id="next-i" type="button">下一个 I</button>
+      <button id="prev-p" type="button">上一个 P</button>
+      <button id="next-p" type="button">下一个 P</button>
+      <button id="prev-b" type="button">上一个 B</button>
+      <button id="next-b" type="button">下一个 B</button>
+      <button id="prev-idr" type="button">上一个关键帧</button>
+      <button id="next-idr" type="button">下一个关键帧</button>
+    </div>
+    <div class="toolbar">
+      <label>帧号 <input id="jump-index" type="number" min="0"></label>
+      <button id="jump-index-go" type="button">按帧号</button>
+      <label>偏移 <input id="jump-offset" type="number" min="0"></label>
+      <button id="jump-offset-go" type="button">按偏移</button>
+      <label>起始帧 <input id="range-from" type="number" min="0"></label>
+      <label>结束帧 <input id="range-to" type="number" min="0"></label>
+      <button id="range-frames" type="button">按帧范围</button>
+      <label>起点 <input id="byte-from" type="number" min="0"></label>
+      <label>长度 <input id="byte-count" type="number" min="0"></label>
+      <button id="range-bytes" type="button">按字节范围</button>
+      <button id="range-reset" type="button">恢复全部</button>
+      <button id="save-summary" type="button">保存摘要</button>
+      <button id="save-frame" type="button">保存当前帧</button>
+    </div>
   </section>
   <section class="columns">
     <div class="panel">
@@ -45,11 +90,16 @@
     </div>
   </section>
   <section class="columns">
-    <div class="panel placeholder">
+    <div class="panel">
       <h2>画面</h2>
+      <p id="picture-note" class="note"></p>
+      <canvas id="picture" hidden></canvas>
+      <h2 class="subhead">宏块</h2>
+      <dl id="block" class="facts"></dl>
     </div>
-    <div class="panel placeholder">
+    <div class="panel">
       <h2>语法树</h2>
+      <div id="tree" class="tree"></div>
     </div>
   </section>
   <div id="tip" class="tip" hidden></div>

@@ -16,6 +16,7 @@ struct Pps {
     int pic_init_qp_minus26 = 0;
     bool deblocking_filter_control_present = false;
     bool redundant_pic_cnt_present = false;
+    bool constrained_intra = false;
     bool transform_8x8_mode = false;
 };
 

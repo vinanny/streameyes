@@ -873,7 +873,7 @@ std::wstring quote_arg(const std::wstring& text) {
     return L"\"" + text + L"\"";
 }
 
-int run_mbexport(const std::wstring& media, int frame) {
+int run_mbexport(const std::wstring& media, int frame, const std::wstring& view) {
     wchar_t self[MAX_PATH];
     const DWORD chars = GetModuleFileNameW(nullptr, self, MAX_PATH);
     if (chars == 0 || chars >= MAX_PATH) {
@@ -884,6 +884,9 @@ int run_mbexport(const std::wstring& media, int frame) {
     const size_t slash = tool.find_last_of(L"\\/");
     tool = (slash == std::wstring::npos ? L"" : tool.substr(0, slash + 1)) + L"mbexport.exe";
     std::wstring command = quote_arg(tool) + L" " + quote_arg(media) + L" " + std::to_wstring(frame);
+    if (!view.empty()) {
+        command += L" " + view;
+    }
     std::vector<wchar_t> line(command.begin(), command.end());
     line.push_back(L'\0');
     STARTUPINFOW startup;
@@ -922,9 +925,10 @@ int main(int argc, char** argv) {
     const std::string cmd = argc >= 2 ? argv[1] : "";
     const bool index = cmd == "index";
     const bool blocks = cmd == "macroblocks";
-    const bool ranged = index ? argc == 5 : argc == 6;
-    const bool plain = index ? argc == 3 : argc == 4;
-    if ((!index && !blocks) || (!plain && !ranged)) {
+    const bool picture = cmd == "picture";
+    const bool ranged = index ? argc == 5 : (picture ? argc == 7 : argc == 6);
+    const bool plain = index ? argc == 3 : (picture ? argc == 5 : argc == 4);
+    if ((!index && !blocks && !picture) || (!plain && !ranged)) {
         write_line(stderr, "用法: streameye.exe index <文件> [起点 长度]");
         return 1;
     }
@@ -934,8 +938,8 @@ int main(int argc, char** argv) {
         size_t from = 0;
         if (ranged) {
             size_t count = 0;
-            const char* from_text = blocks ? argv[4] : argv[3];
-            const char* count_text = blocks ? argv[5] : argv[4];
+            const char* from_text = picture ? argv[5] : (blocks ? argv[4] : argv[3]);
+            const char* count_text = picture ? argv[6] : (blocks ? argv[5] : argv[4]);
             if (!parse_size(from_text, from) || !parse_size(count_text, count) || from > buf.size() ||
                 count > buf.size() - from) {
                 throw std::runtime_error("码流提前结束");
@@ -965,13 +969,21 @@ int main(int argc, char** argv) {
             throw std::runtime_error("没有这一帧");
         }
         frame = static_cast<int>(frame_value);
-        // 宏块交给旁边的解码器导出。页面和这条命令的参数不变。
+        std::wstring view;
+        if (picture) {
+            const std::string name = argv[4];
+            if (name != "decoded" && name != "predicted" && name != "unfiltered" && name != "residual") {
+                throw std::runtime_error("没有这一帧");
+            }
+            view = wide_from_utf8(name);
+        }
+        // 宏块和画面都交给旁边的解码器导出。
         std::wstring media = wide_from_utf8(path);
         if (ranged) {
             media = slice_file();
             write_bytes(media, buf);
         }
-        return run_mbexport(media, frame);
+        return run_mbexport(media, frame, view);
     } catch (const std::exception& ex) {
         write_line(stderr, ex.what());
         return 1;

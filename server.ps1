@@ -103,6 +103,36 @@ function Invoke-Index([string]$path, [string]$extraArgs) {
   return Invoke-Tool "index" $path $extraArgs
 }
 
+function Invoke-Picture([string]$path, [string]$extraArgs) {
+  if (-not (Test-Path -LiteralPath $Exe)) {
+    return @{ ok = $false; message = "找不到分析程序" }
+  }
+  $info = New-Object System.Diagnostics.ProcessStartInfo
+  $info.FileName = $Exe
+  $info.Arguments = 'picture "' + $path.Replace('"', '') + '"' + $extraArgs
+  $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $info.RedirectStandardOutput = $true
+  $info.RedirectStandardError = $true
+  $info.EnvironmentVariables["STREAMEYE_UTF8"] = "1"
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $info.StandardErrorEncoding = $utf8
+  $process = New-Object System.Diagnostics.Process
+  $process.StartInfo = $info
+  [void]$process.Start()
+  $memory = New-Object System.IO.MemoryStream
+  $stdoutTask = $process.StandardOutput.BaseStream.CopyToAsync($memory)
+  $stderrTask = $process.StandardError.ReadToEndAsync()
+  $process.WaitForExit()
+  $stdoutTask.Wait()
+  $stderr = $stderrTask.Result.Trim()
+  if ($process.ExitCode -ne 0) {
+    if ([string]::IsNullOrWhiteSpace($stderr)) { $stderr = "无法分析这个文件" }
+    return @{ ok = $false; message = $stderr }
+  }
+  return @{ ok = $true; bytes = $memory.ToArray() }
+}
+
 function Handle-Open($request, $response) {
   $path = Save-Upload $request
   $result = Invoke-Index $path ""
@@ -192,9 +222,16 @@ function Handle-Frame($request, $response) {
     Send-ErrorMessage $response 400 "没有这一帧"
     return
   }
+  $view = [string]$request.QueryString["view"]
+  $picture = $view -ne ""
+  if ($picture -and $view -ne "decoded" -and $view -ne "predicted" -and $view -ne "unfiltered" -and $view -ne "residual") {
+    Send-ErrorMessage $response 400 "没有这一帧"
+    return
+  }
   $fromText = [string]$request.QueryString["from"]
   $countText = [string]$request.QueryString["count"]
   $extra = " " + $index
+  if ($picture) { $extra += " " + $view }
   if ($fromText -ne "" -or $countText -ne "") {
     $from = 0L
     $count = 0L
@@ -210,7 +247,38 @@ function Handle-Frame($request, $response) {
       Send-ErrorMessage $response 400 "MP4 请按帧范围分析"
       return
     }
-    $extra = " " + $index + " " + $from + " " + $count
+    if ($picture) {
+      $extra = " " + $index + " " + $view + " " + $from + " " + $count
+    } else {
+      $extra = " " + $index + " " + $from + " " + $count
+    }
+  }
+  if ($picture) {
+    $result = Invoke-Picture $script:openPath $extra
+    if (-not $result.ok) {
+      Send-ErrorMessage $response 400 $result.message
+      return
+    }
+    $bytes = $result.bytes
+    if ($null -eq $bytes -or $bytes.Length -lt 12) {
+      Send-ErrorMessage $response 400 "无法分析这个文件"
+      return
+    }
+    $width = [BitConverter]::ToUInt32($bytes, 0)
+    $height = [BitConverter]::ToUInt32($bytes, 4)
+    $full = [BitConverter]::ToUInt32($bytes, 8)
+    $need = [int64]$width * [int64]$height * 3 / 2
+    if ($width -le 0 -or $height -le 0 -or $need -le 0 -or $need -gt 200000000 -or $bytes.Length -ne (12 + $need)) {
+      Send-ErrorMessage $response 400 "无法分析这个文件"
+      return
+    }
+    $body = New-Object byte[] ([int]$need)
+    [Buffer]::BlockCopy($bytes, 12, $body, 0, [int]$need)
+    $response.Headers["X-Width"] = [string]$width
+    $response.Headers["X-Height"] = [string]$height
+    $response.Headers["X-Full-Range"] = $(if ($full -ne 0) { "1" } else { "0" })
+    Send-Raw $response 200 "application/octet-stream" $body
+    return
   }
   $result = Invoke-Tool "macroblocks" $script:openPath $extra
   if (-not $result.ok) {

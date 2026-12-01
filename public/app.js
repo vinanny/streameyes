@@ -40,7 +40,14 @@ const state = {
   blocks: null,
   blockX: 0,
   blockY: 0,
-  blockTicket: 0
+  blockTicket: 0,
+  pictureTicket: 0,
+  viewName: "decoded",
+  component: "yuv",
+  yuv: null,
+  yuvW: 0,
+  yuvH: 0,
+  fullRange: false
 };
 
 fileInput.addEventListener("change", () => {
@@ -131,6 +138,24 @@ document.querySelector("#save-frame").addEventListener("click", () => {
     return;
   }
   download("当前帧.txt", state.frameRows);
+});
+document.querySelector("#picture-view").addEventListener("change", (event) => {
+  state.viewName = event.target.value;
+  if (state.selected < 0) return;
+  loadPicture(state.selected).then((ok) => {
+    if (ok) drawPicture();
+  }).catch((error) => showMessage(error.message || "没有这一帧"));
+});
+document.querySelector("#picture-component").addEventListener("change", (event) => {
+  state.component = event.target.value;
+  if (state.yuv) drawPicture();
+});
+document.querySelector("#save-yuv").addEventListener("click", () => {
+  if (!state.yuv || state.selected < 0) {
+    showMessage("请先打开文件");
+    return;
+  }
+  downloadBytes("frame-" + state.selected + "-" + state.viewName + ".yuv", state.yuv);
 });
 
 function frameAt(event) {
@@ -346,6 +371,10 @@ async function loadHex(target, ticket) {
 function clearBlocks() {
   state.blocks = null;
   state.blockTicket += 1;
+  state.pictureTicket += 1;
+  state.yuv = null;
+  state.yuvW = 0;
+  state.yuvH = 0;
   picture.hidden = true;
   pictureNote.textContent = "";
   blockNode.replaceChildren();
@@ -418,9 +447,62 @@ function pictureScale() {
   return pictureGrid().cell / 16;
 }
 
+function clipByte(value) {
+  if (value < 0) return 0;
+  if (value > 255) return 255;
+  return value;
+}
+
+function fillImage(rgba, yuv, w, h, full, component) {
+  const ySize = w * h;
+  const cw = w >> 1;
+  const uBase = ySize;
+  const vBase = ySize + cw * (h >> 1);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const Y = yuv[y * w + x];
+      const U = yuv[uBase + (y >> 1) * cw + (x >> 1)];
+      const V = yuv[vBase + (y >> 1) * cw + (x >> 1)];
+      let r;
+      let g;
+      let b;
+      if (component === "y") {
+        const gray = full ? Y : clipByte(Math.round((Y - 16) * 255 / 219));
+        r = gray;
+        g = gray;
+        b = gray;
+      } else if (component === "u" || component === "v") {
+        const gray = component === "u" ? U : V;
+        r = gray;
+        g = gray;
+        b = gray;
+      } else if (full) {
+        const d = U - 128;
+        const e = V - 128;
+        r = clipByte(Y + ((1436 * e) >> 10));
+        g = clipByte(Y - ((352 * d) >> 10) - ((731 * e) >> 10));
+        b = clipByte(Y + ((1815 * d) >> 10));
+      } else {
+        const c = Y - 16;
+        const d = U - 128;
+        const e = V - 128;
+        r = clipByte((298 * c + 409 * e + 128) >> 8);
+        g = clipByte((298 * c - 100 * d - 208 * e + 128) >> 8);
+        b = clipByte((298 * c + 516 * d + 128) >> 8);
+      }
+      const i = (y * w + x) * 4;
+      rgba[i] = r;
+      rgba[i + 1] = g;
+      rgba[i + 2] = b;
+      rgba[i + 3] = 255;
+    }
+  }
+}
+
 function drawPicture() {
   const data = state.blocks;
-  if (!data || data.cabac || !data.width || !data.height) {
+  const hasImage = state.yuv && state.yuvW > 0 && state.yuvH > 0;
+  if (!data || !data.width || !data.height || (data.cabac && !hasImage)) {
     picture.hidden = true;
     return;
   }
@@ -435,19 +517,45 @@ function drawPicture() {
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = "#14181e";
   ctx.fillRect(0, 0, width, height);
-  const blocks = data.blocks || [];
+  if (hasImage) {
+    const off = document.createElement("canvas");
+    off.width = state.yuvW;
+    off.height = state.yuvH;
+    const offCtx = off.getContext("2d");
+    const image = offCtx.createImageData(state.yuvW, state.yuvH);
+    fillImage(image.data, state.yuv, state.yuvW, state.yuvH, state.fullRange, state.component);
+    offCtx.putImageData(image, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(off, 0, 0, width, height);
+  }
+  const blocks = !data.cabac && !hasImage ? (data.blocks || []) : [];
   blocks.forEach((block) => {
     const x = block.x * grid.cell;
     const y = block.y * grid.cell;
     ctx.fillStyle = block.pred === "帧内" || block.pred === "PCM" ? "#e15a4a" : (block.pred === "跳过" ? "#3a4454" : "#4c8dff");
     ctx.fillRect(x, y, grid.cell, grid.cell);
   });
+  if (state.viewName !== "decoded" || data.cabac) {
+    const chosen = blockAt(state.blockX, state.blockY);
+    if (chosen) {
+      ctx.strokeStyle = "#f5d76e";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(chosen.x * grid.cell + 1.5, chosen.y * grid.cell + 1.5, grid.cell - 3, grid.cell - 3);
+    }
+    return;
+  }
+  const overlay = data.blocks || [];
+  if (!hasImage) {
+    ctx.lineWidth = 1;
+    overlay.forEach((block) => {
+      ctx.strokeStyle = "#1a1f27";
+      ctx.strokeRect(block.x * grid.cell + 0.5, block.y * grid.cell + 0.5, grid.cell - 1, grid.cell - 1);
+    });
+  }
   ctx.lineWidth = 1;
-  blocks.forEach((block) => {
+  overlay.forEach((block) => {
     const x = block.x * grid.cell;
     const y = block.y * grid.cell;
-    ctx.strokeStyle = "#1a1f27";
-    ctx.strokeRect(x + 0.5, y + 0.5, grid.cell - 1, grid.cell - 1);
     (block.parts || []).forEach((part) => {
       if (part.w >= 16 && part.h >= 16) return;
       ctx.strokeStyle = "rgba(255,255,255,0.45)";
@@ -456,7 +564,7 @@ function drawPicture() {
   });
   ctx.lineWidth = 2;
   ctx.strokeStyle = "#f4f7fb";
-  blocks.forEach((block) => {
+  overlay.forEach((block) => {
     const x = block.x * grid.cell;
     const y = block.y * grid.cell;
     const left = blockAt(block.x - 1, block.y);
@@ -473,7 +581,7 @@ function drawPicture() {
     ctx.stroke();
   });
   ctx.strokeStyle = "#f5d76e";
-  blocks.forEach((block) => {
+  overlay.forEach((block) => {
     (block.parts || []).forEach((part) => {
       (part.refs || []).forEach((ref) => {
         const sx = (block.x * 16 + part.x + part.w / 2) * scale;
@@ -495,11 +603,33 @@ function drawPicture() {
   }
 }
 
-async function loadBlocks(streamIndex) {
-  const ticket = ++state.blockTicket;
+function frameQuery(streamIndex) {
   let url = "/api/frame?index=" + streamIndex;
   if (state.spanOn) url += "&from=" + state.spanFrom + "&count=" + state.spanCount;
-  const response = await fetch(url);
+  return url;
+}
+
+async function loadPicture(streamIndex) {
+  const ticket = ++state.pictureTicket;
+  const response = await fetch(frameQuery(streamIndex) + "&view=" + state.viewName);
+  if (ticket !== state.pictureTicket) return false;
+  if (!response.ok) {
+    const data = await response.json();
+    throw new Error(data.error || "没有这一帧");
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (ticket !== state.pictureTicket) return false;
+  state.yuv = bytes;
+  state.yuvW = Number(response.headers.get("X-Width")) || 0;
+  state.yuvH = Number(response.headers.get("X-Height")) || 0;
+  state.fullRange = response.headers.get("X-Full-Range") === "1";
+  return true;
+}
+
+async function loadBlocks(streamIndex) {
+  const ticket = ++state.blockTicket;
+  const picturePromise = loadPicture(streamIndex);
+  const response = await fetch(frameQuery(streamIndex));
   if (ticket !== state.blockTicket) return;
   if (!response.ok) {
     const data = await response.json();
@@ -509,16 +639,17 @@ async function loadBlocks(streamIndex) {
   if (ticket !== state.blockTicket) return;
   state.blocks = data;
   if (data.cabac) {
-    picture.hidden = true;
     pictureNote.textContent = "这一帧使用 CABAC，块级信息尚未解析";
     blockNode.replaceChildren();
-    return;
+  } else {
+    pictureNote.textContent = "";
+    const first = (data.blocks || [])[0];
+    state.blockX = first ? first.x : 0;
+    state.blockY = first ? first.y : 0;
+    fillBlock(first || null);
   }
-  pictureNote.textContent = "";
-  const first = (data.blocks || [])[0];
-  state.blockX = first ? first.x : 0;
-  state.blockY = first ? first.y : 0;
-  fillBlock(first || null);
+  await picturePromise;
+  if (ticket !== state.blockTicket) return;
   drawPicture();
 }
 
@@ -766,6 +897,15 @@ async function analyzeBytes() {
   showStream(data);
 }
 
+function downloadBytes(filename, bytes) {
+  const blob = new Blob([bytes], { type: "application/octet-stream" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
 function download(filename, rows) {
   const text = rows.map((row) => row[0] + "：" + row[1]).join("\n") + "\n";
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
@@ -865,5 +1005,5 @@ picture.addEventListener("click", (event) => {
 
 window.addEventListener("resize", () => {
   if (state.view.length > 0) drawChart();
-  if (state.blocks && !state.blocks.cabac) drawPicture();
+  if (state.blocks) drawPicture();
 });

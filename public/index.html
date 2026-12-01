@@ -92,6 +92,25 @@
   <section class="columns">
     <div class="panel">
       <h2>画面</h2>
+      <div class="toolbar">
+        <label>画面
+          <select id="picture-view">
+            <option value="decoded">解码</option>
+            <option value="predicted">预测</option>
+            <option value="unfiltered">滤波前</option>
+            <option value="residual">残差</option>
+          </select>
+        </label>
+        <label>分量
+          <select id="picture-component">
+            <option value="yuv">YUV</option>
+            <option value="y">Y</option>
+            <option value="u">U</option>
+            <option value="v">V</option>
+          </select>
+        </label>
+        <button id="save-yuv" type="button">保存画面</button>
+      </div>
       <p id="picture-note" class="note"></p>
       <div class="picture-scroll">
         <canvas id="picture" hidden></canvas>

@@ -12,3 +12,6 @@ struct NalUnit {
 };
 
 std::vector<NalUnit> split_annexb(const std::vector<uint8_t>& buf);
+
+// nal 的第一个字节是 NAL 头。去掉头和防竞争字节。
+std::vector<uint8_t> nal_to_rbsp(const uint8_t* nal, size_t size);

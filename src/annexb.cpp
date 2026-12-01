@@ -2,9 +2,7 @@
 
 #include <stdexcept>
 
-namespace {
-
-std::vector<uint8_t> to_rbsp(const uint8_t* nal, size_t size) {
+std::vector<uint8_t> nal_to_rbsp(const uint8_t* nal, size_t size) {
     std::vector<uint8_t> rbsp;
     rbsp.reserve(size);
     int zeros = 0;
@@ -18,6 +16,8 @@ std::vector<uint8_t> to_rbsp(const uint8_t* nal, size_t size) {
     }
     return rbsp;
 }
+
+namespace {
 
 // 先认 4 字节起始码，避免把 00 00 00 01 看成从第二个 0 开始的 3 字节起始码。
 size_t find_start_code(const std::vector<uint8_t>& buf, size_t from, int& sc_size) {
@@ -67,7 +67,7 @@ std::vector<NalUnit> split_annexb(const std::vector<uint8_t>& buf) {
             nal.offset = pos;
             nal.type = buf[nal_begin] & 0x1F;
             nal.nal_ref_idc = (buf[nal_begin] >> 5) & 0x3;
-            nal.rbsp = to_rbsp(&buf[nal_begin], nal_size);
+            nal.rbsp = nal_to_rbsp(&buf[nal_begin], nal_size);
             nals.push_back(std::move(nal));
         }
 

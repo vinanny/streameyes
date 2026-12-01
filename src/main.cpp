@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -834,6 +835,74 @@ void write_line(FILE* fp, const std::string& utf8) {
 #endif
 }
 
+std::wstring wide_from_utf8(const std::string& utf8) {
+    if (utf8.empty()) {
+        return L"";
+    }
+    const int chars = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (chars <= 0) {
+        throw std::runtime_error("无法打开文件");
+    }
+    std::wstring wide(static_cast<size_t>(chars), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), chars);
+    return wide;
+}
+
+std::wstring slice_file() {
+    wchar_t temp[MAX_PATH];
+    const DWORD chars = GetTempPathW(MAX_PATH, temp);
+    if (chars == 0 || chars >= MAX_PATH) {
+        throw std::runtime_error("无法打开文件");
+    }
+    return std::wstring(temp, chars) + L"streameye-mb-slice.bin";
+}
+
+void write_bytes(const std::wstring& path, const std::vector<uint8_t>& buf) {
+    FILE* fp = nullptr;
+    if (_wfopen_s(&fp, path.c_str(), L"wb") != 0 || fp == nullptr) {
+        throw std::runtime_error("无法打开文件");
+    }
+    const size_t wrote = buf.empty() ? 0 : std::fwrite(buf.data(), 1, buf.size(), fp);
+    std::fclose(fp);
+    if (wrote != buf.size()) {
+        throw std::runtime_error("无法打开文件");
+    }
+}
+
+std::wstring quote_arg(const std::wstring& text) {
+    return L"\"" + text + L"\"";
+}
+
+int run_mbexport(const std::wstring& media, int frame) {
+    wchar_t self[MAX_PATH];
+    const DWORD chars = GetModuleFileNameW(nullptr, self, MAX_PATH);
+    if (chars == 0 || chars >= MAX_PATH) {
+        write_line(stderr, "无法打开文件");
+        return 1;
+    }
+    std::wstring tool(self, chars);
+    const size_t slash = tool.find_last_of(L"\\/");
+    tool = (slash == std::wstring::npos ? L"" : tool.substr(0, slash + 1)) + L"mbexport.exe";
+    std::wstring command = quote_arg(tool) + L" " + quote_arg(media) + L" " + std::to_wstring(frame);
+    std::vector<wchar_t> line(command.begin(), command.end());
+    line.push_back(L'\0');
+    STARTUPINFOW startup;
+    ZeroMemory(&startup, sizeof(startup));
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process;
+    ZeroMemory(&process, sizeof(process));
+    if (!CreateProcessW(tool.c_str(), line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process)) {
+        write_line(stderr, "无法打开文件");
+        return 1;
+    }
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return code == 0 ? 0 : 1;
+}
+
 }  // namespace
 
 bool parse_size(const char* text, size_t& out) {
@@ -896,16 +965,13 @@ int main(int argc, char** argv) {
             throw std::runtime_error("没有这一帧");
         }
         frame = static_cast<int>(frame_value);
-        std::map<int, Sps> sps_by_id;
-        std::map<int, Pps> pps_by_id;
-        const bool mp4 = named_mp4(path) || [&]() {
-            AvcTrack track;
-            return read_avc_track(buf, track);
-        }();
-        const std::vector<MbPicture> gop =
-            mp4 ? gather_mp4(buf, frame, sps_by_id, pps_by_id) : gather_annex(buf, frame, sps_by_id, pps_by_id);
-        write_line(stdout, macroblocks_of(sps_by_id, pps_by_id, gop, frame));
-        return 0;
+        // 宏块交给旁边的解码器导出。页面和这条命令的参数不变。
+        std::wstring media = wide_from_utf8(path);
+        if (ranged) {
+            media = slice_file();
+            write_bytes(media, buf);
+        }
+        return run_mbexport(media, frame);
     } catch (const std::exception& ex) {
         write_line(stderr, ex.what());
         return 1;

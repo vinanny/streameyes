@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>码流分析</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="top">
+    <h1>码流分析</h1>
+    <label class="open">
+      打开文件
+      <input id="file" type="file" accept=".264,.h264,.mp4">
+    </label>
+    <span id="filename" class="filename"></span>
+  </header>
+  <p id="message" class="message" hidden></p>
+  <section class="panel">
+    <h2>流摘要</h2>
+    <dl id="summary" class="summary"></dl>
+  </section>
+  <section class="panel">
+    <div class="chart-head">
+      <h2>条形图</h2>
+      <p class="legend">
+        <span class="swatch i"></span>I
+        <span class="swatch p"></span>P
+        <span class="swatch b"></span>B
+      </p>
+    </div>
+    <div id="chart-scroll" class="chart-scroll">
+      <canvas id="chart"></canvas>
+    </div>
+    <p id="chart-empty" class="empty" hidden>没有帧</p>
+  </section>
+  <section class="columns">
+    <div class="panel">
+      <h2>当前帧</h2>
+      <dl id="frame" class="facts"></dl>
+    </div>
+    <div class="panel">
+      <h2>十六进制</h2>
+      <p id="hex-note" class="note"></p>
+      <pre id="hex"></pre>
+    </div>
+  </section>
+  <section class="columns">
+    <div class="panel placeholder">
+      <h2>画面</h2>
+    </div>
+    <div class="panel placeholder">
+      <h2>语法树</h2>
+    </div>
+  </section>
+  <div id="tip" class="tip" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

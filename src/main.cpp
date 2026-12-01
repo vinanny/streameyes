@@ -493,9 +493,13 @@ void write_line(FILE* fp, const std::string& utf8) {
         WriteConsoleW(handle, L"\r\n", 2, &written, nullptr);
         return;
     }
-    UINT code_page = GetConsoleOutputCP();
-    if (code_page == 0) {
-        code_page = GetACP();
+    // 页面服务会设置这个变量，让重定向后的中文固定为 UTF-8。
+    UINT code_page = CP_UTF8;
+    if (GetEnvironmentVariableA("STREAMEYE_UTF8", nullptr, 0) == 0) {
+        code_page = GetConsoleOutputCP();
+        if (code_page == 0) {
+            code_page = GetACP();
+        }
     }
     int bytes = WideCharToMultiByte(code_page, 0, wide.data(), wide_len, nullptr, 0, nullptr, nullptr);
     if (bytes <= 0) {
